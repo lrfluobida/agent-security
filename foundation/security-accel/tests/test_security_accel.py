@@ -152,7 +152,7 @@ def test_aho_corasick_parity() -> None:
 
 
 def _ipv4(*octets: int) -> str:
-    return ".".join(str(o) for o in octets)
+    return ".".join(str(octet) for octet in octets)
 
 
 def _ipv6(*parts: str) -> str:
