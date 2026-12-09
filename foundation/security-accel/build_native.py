@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 import sys
 import sysconfig
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def build() -> Path:
@@ -17,7 +20,9 @@ def build() -> Path:
     out_dir = pkg_root / "src" / "security_accel"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    ext_suffix = ".pyd" if sys.platform == "win32" else (sysconfig.get_config_var("EXT_SUFFIX") or ".so")
+    ext_suffix = (
+        ".pyd" if sys.platform == "win32" else (sysconfig.get_config_var("EXT_SUFFIX") or ".so")
+    )
     out_bin = out_dir / f"_native{ext_suffix}"
 
     compiler = shutil.which("g++") or shutil.which("clang++")
@@ -56,11 +61,12 @@ def build() -> Path:
         if sys.platform == "darwin":
             cmd.extend(["-undefined", "dynamic_lookup"])
 
-    print("Building native kernel:", " ".join(cmd))
+    logger.info("Building native kernel: %s", " ".join(cmd))
     subprocess.run(cmd, check=True)
-    print(f"Built {out_bin} ({out_bin.stat().st_size:,} bytes)")
+    logger.info("Built %s (%s bytes)", out_bin, f"{out_bin.stat().st_size:,}")
     return out_bin
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     build()

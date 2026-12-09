@@ -396,8 +396,9 @@ def vrec_decode(
         off += 2
         if off + nlen > total:
             raise error_cls(f"vault: container: truncated at field {i} name")
-        name = bytes(mv[off : off + nlen]).decode("utf-8", "replace")
-        off += nlen
+        name_end = off + nlen
+        name = bytes(mv[off:name_end]).decode("utf-8", "replace")
+        off = name_end
         if off + 2 > total:
             raise error_cls(f"vault: container: truncated at field {i} header")
         tcode = data[off]
@@ -409,8 +410,9 @@ def vrec_decode(
         off += 4
         if off + vlen > total:
             raise error_cls(f"vault: container: truncated at field {i} value")
-        val = bytes(mv[off : off + vlen])
-        off += vlen
+        val_end = off + vlen
+        val = bytes(mv[off:val_end])
+        off = val_end
         typ = type_map[tcode] if tcode < len(type_map) else invalid_type
         out.append(field_cls(name=name, type=typ, encrypted=bool(flags & 1), data=val))
     return out

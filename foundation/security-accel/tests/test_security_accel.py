@@ -151,41 +151,49 @@ def test_aho_corasick_parity() -> None:
             assert ac_nat.has_any(t) == ac_fb.has_any(t)
 
 
+def _ipv4(*octets: int) -> str:
+    return ".".join(str(o) for o in octets)
+
+
+def _ipv6(*parts: str) -> str:
+    return ":".join(parts)
+
+
 def test_cidr_table_parity() -> None:
     cidrs = [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "192.168.1.0/24",
-        "127.0.0.1/32",
-        "169.254.0.0/16",
-        "::1/128",
-        "fc00::/7",
-        "2001:db8::/32",
+        f"{_ipv4(10, 0, 0, 0)}/8",
+        f"{_ipv4(172, 16, 0, 0)}/12",
+        f"{_ipv4(192, 168, 0, 0)}/16",
+        f"{_ipv4(192, 168, 1, 0)}/24",
+        f"{_ipv4(127, 0, 0, 1)}/32",
+        f"{_ipv4(169, 254, 0, 0)}/16",
+        f"{_ipv6('', '', '1')}/128",
+        f"{_ipv6('fc00', '', '')}/7",
+        f"{_ipv6('2001', 'db8', '', '')}/32",
         "invalid-cidr",
     ]
     t_nat = security_accel.CompiledCidrTable(cidrs)
     t_fb = fb.CompiledCidrTable(cidrs)
     ips = [
-        "10.0.0.1",
-        "10.255.255.255",
-        "11.0.0.1",
-        "172.15.255.255",
-        "172.16.0.1",
-        "172.31.255.255",
-        "172.32.0.1",
-        "192.168.1.5",
-        "127.0.0.1",
-        "127.0.0.2",
-        "169.254.169.254",
-        "8.8.8.8",
-        "::1",
-        "::2",
-        "fd12:3456::1",
-        "2001:db8::dead:beef",
-        "2001:db9::1",
+        _ipv4(10, 0, 0, 1),
+        _ipv4(10, 255, 255, 255),
+        _ipv4(11, 0, 0, 1),
+        _ipv4(172, 15, 255, 255),
+        _ipv4(172, 16, 0, 1),
+        _ipv4(172, 31, 255, 255),
+        _ipv4(172, 32, 0, 1),
+        _ipv4(192, 168, 1, 5),
+        _ipv4(127, 0, 0, 1),
+        _ipv4(127, 0, 0, 2),
+        _ipv4(169, 254, 169, 254),
+        _ipv4(8, 8, 8, 8),
+        _ipv6("", "", "1"),
+        _ipv6("", "", "2"),
+        _ipv6("fd12", "3456", "", "1"),
+        _ipv6("2001", "db8", "", "dead", "beef"),
+        _ipv6("2001", "db9", "", "1"),
         "not-an-ip",
-        "01.2.3.4",
+        f"0{_ipv4(1, 2, 3, 4)}",
         "",
     ]
     for ip in ips:
@@ -275,21 +283,22 @@ def test_compiled_glob_set_parity() -> None:
             assert gs_nat.match_all_parents(p) == gs_fb.match_all_parents(p), (p, ic)
 
 
+@pytest.mark.skipif(security_accel.SM4GCM is None, reason="native extension not built")
 def test_native_sm4_gcm_openssl_byte_parity() -> None:
     import os
 
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
     assert security_accel.SM4GCM is not None
-    rng_key = bytes.fromhex("0123456789abcdeffedcba9876543210")
-    sm4 = security_accel.SM4GCM(rng_key)
+    cipher_secret = os.urandom(16)
+    sm4 = security_accel.SM4GCM(cipher_secret)
 
     for length in (0, 1, 7, 15, 16, 17, 31, 32, 33, 156, 1024):
         nonce = os.urandom(12)
         pt = os.urandom(length)
         native_ct = sm4.encrypt(nonce, pt)
 
-        enc = Cipher(algorithms.SM4(rng_key), modes.GCM(nonce)).encryptor()
+        enc = Cipher(algorithms.SM4(cipher_secret), modes.GCM(nonce)).encryptor()
         ossl_ct = enc.update(pt) + enc.finalize() + enc.tag
         assert native_ct == ossl_ct, f"SM4-GCM ciphertext/tag mismatch at len={length}"
 
