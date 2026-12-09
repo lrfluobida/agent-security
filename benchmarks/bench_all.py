@@ -23,6 +23,7 @@ import tempfile
 import time
 import types
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 def _ipv4(*octets: int) -> str:
-    return ".".join(str(o) for o in octets)
+    return ".".join(str(octet) for octet in octets)
 
 
 def _ipv6(*parts: str) -> str:
@@ -720,25 +721,40 @@ def _stub_setrlimit(_resource: int, _limits: tuple[int, int]) -> None:
     return None
 
 
-def _import_security_gateway() -> tuple[Any, ...]:
+@dataclass(frozen=True, slots=True)
+class _GatewaySymbols:
+    aes_decrypt: Any
+    aes_encrypt: Any
+    sm4_decrypt: Any
+    sm4_encrypt: Any
+    record_cache_cls: Any
+    container_field_cls: Any
+    decode_container: Any
+    encode_container: Any
+    record_cls: Any
+    value_cls: Any
+    type_enum: Any
+
+
+def _import_security_gateway() -> _GatewaySymbols:
     from security_gateway.crypto.aead import aes_decrypt, aes_encrypt, sm4_decrypt, sm4_encrypt
     from security_gateway.vault.cache import RecordCache
     from security_gateway.vault.codec import ContainerField, decode_container, encode_container
     from security_gateway.vault.record import Record, Value
     from security_gateway.vault.schema import Type
 
-    return (
-        aes_decrypt,
-        aes_encrypt,
-        sm4_decrypt,
-        sm4_encrypt,
-        RecordCache,
-        ContainerField,
-        decode_container,
-        encode_container,
-        Record,
-        Value,
-        Type,
+    return _GatewaySymbols(
+        aes_decrypt=aes_decrypt,
+        aes_encrypt=aes_encrypt,
+        sm4_decrypt=sm4_decrypt,
+        sm4_encrypt=sm4_encrypt,
+        record_cache_cls=RecordCache,
+        container_field_cls=ContainerField,
+        decode_container=decode_container,
+        encode_container=encode_container,
+        record_cls=Record,
+        value_cls=Value,
+        type_enum=Type,
     )
 
 
@@ -746,7 +762,7 @@ def bench_security_gateway() -> list[dict[str, Any]]:
     logger.info("\n[6] security_gateway (AEAD Crypto, VREC Codec, RecordCache)")
     injected_stub = False
     try:
-        imported = _import_security_gateway()
+        gw = _import_security_gateway()
     except ModuleNotFoundError as exc:
         if exc.name != "resource":
             logger.warning("Skipping security_gateway benchmarks: %s", exc)
@@ -763,7 +779,7 @@ def bench_security_gateway() -> list[dict[str, Any]]:
             sys.modules["resource"] = stub
             injected_stub = True
         try:
-            imported = _import_security_gateway()
+            gw = _import_security_gateway()
         except ImportError as retry_exc:
             logger.warning("Skipping security_gateway benchmarks: %s", retry_exc)
             return []
@@ -774,47 +790,38 @@ def bench_security_gateway() -> list[dict[str, Any]]:
         logger.warning("Skipping security_gateway benchmarks: %s", exc)
         return []
 
-    (
-        aes_decrypt,
-        aes_encrypt,
-        sm4_decrypt,
-        sm4_encrypt,
-        RecordCache,
-        ContainerField,
-        decode_container,
-        encode_container,
-        Record,
-        Value,
-        Type,
-    ) = imported
-
     key = os.urandom(16)
     pt = b"sk-fakeSecretTokenValue1234567890ABCDEF" * 4
 
     def run_aes() -> int:
         total = 0
         for _ in range(5000):
-            nonce, ct = aes_encrypt(key, pt)
-            total += len(aes_decrypt(key, nonce, ct))
+            nonce, ct = gw.aes_encrypt(key, pt)
+            total += len(gw.aes_decrypt(key, nonce, ct))
         return total
 
     def run_sm4() -> int:
         total = 0
         for _ in range(5000):
-            nonce, ct = sm4_encrypt(key, pt)
-            total += len(sm4_decrypt(key, nonce, ct))
+            nonce, ct = gw.sm4_encrypt(key, pt)
+            total += len(gw.sm4_decrypt(key, nonce, ct))
         return total
 
     fields = [
-        ContainerField(name=f"field_{i}", type=Type.STRING, encrypted=(i % 2 == 0), data=pt)
+        gw.container_field_cls(
+            name=f"field_{i}",
+            type=gw.type_enum.STRING,
+            encrypted=(i % 2 == 0),
+            data=pt,
+        )
         for i in range(8)
     ]
 
     def run_codec() -> int:
         total = 0
         for _ in range(10000):
-            blob = encode_container(fields)
-            total += len(decode_container(blob))
+            blob = gw.encode_container(fields)
+            total += len(gw.decode_container(blob))
         return total
 
     results = [
@@ -824,10 +831,10 @@ def bench_security_gateway() -> list[dict[str, Any]]:
     ]
 
     # Populate RecordCache right before benchmarking so TTL never expires early.
-    cache = RecordCache(max_entries=1024, ttl=60.0)
-    rec = Record(
+    cache = gw.record_cache_cls(max_entries=1024, ttl=60.0)
+    rec = gw.record_cls(
         id="rec-1",
-        fields={f"f{i}": Value(type=Type.STRING, data=pt) for i in range(8)},
+        fields={f"f{i}": gw.value_cls(type=gw.type_enum.STRING, data=pt) for i in range(8)},
     )
     for i in range(256):
         cache.put(f"rec-{i}", rec)
@@ -845,16 +852,13 @@ def bench_security_gateway() -> list[dict[str, Any]]:
 
 def _load_results_map(path: Path) -> dict[str, dict[str, Any]]:
     if not path.is_file():
-        logger.error("Benchmark snapshot file not found: %s", path)
-        sys.exit(2)
+        raise ValueError(f"Benchmark snapshot file not found: {path}")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        logger.error("Failed to read benchmark JSON %s: %s", path, exc)
-        sys.exit(2)
+        raise ValueError(f"Failed to read benchmark JSON {path}: {exc}") from exc
     if not isinstance(raw, list):
-        logger.error("Invalid benchmark JSON format in %s: expected list", path)
-        sys.exit(2)
+        raise TypeError(f"Invalid benchmark JSON format in {path}: expected list")
     out: dict[str, dict[str, Any]] = {}
     for entry in raw:
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
@@ -928,7 +932,7 @@ def _configure_logger() -> None:
     logger.propagate = False
 
 
-def main() -> None:
+def main() -> int:
     _configure_logger()
 
     if len(sys.argv) >= 2 and sys.argv[1] == "--compare":
@@ -936,9 +940,13 @@ def main() -> None:
             logger.error(
                 "Usage: python benchmarks/bench_all.py --compare <before.json> <after.json>"
             )
-            sys.exit(2)
-        _compare_results(Path(sys.argv[2]), Path(sys.argv[3]))
-        return
+            return 2
+        try:
+            _compare_results(Path(sys.argv[2]), Path(sys.argv[3]))
+        except (ValueError, TypeError) as exc:
+            logger.error("%s", exc)
+            return 2
+        return 0
 
     out_path = Path(sys.argv[1]) if len(sys.argv) > 1 else None
     all_results: list[dict[str, Any]] = []
@@ -962,7 +970,8 @@ def main() -> None:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(json.dumps(all_results, indent=2), encoding="utf-8")
             logger.info("\nSaved benchmark results to %s", out_path)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
